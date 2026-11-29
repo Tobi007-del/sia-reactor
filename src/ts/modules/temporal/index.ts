@@ -183,7 +183,7 @@ export class TemporalModule<T extends object = any, P extends Paths<T> = Paths<T
       const dFrame = this.state.history[this.state.currentFrame + (forward ? 0 : -1)], // chronology
         delay = Math.min(("nodes" in dFrame ? dFrame.end - dFrame.start + dFrame.deltat : dFrame.deltat) / this.state.playbackRate, this.config.maxPlaybackDelay);
       if (delay > 0) await new Promise<void>((res) => setTimeout(res, delay, this.signal));
-      !this.state.paused && this.jumpTo(this.state.currentFrame + (forward ? 1 : -1), true);
+      seq === this.playSeq && !this.state.paused && this.jumpTo(this.state.currentFrame + (forward ? 1 : -1), true);
     }
     if (seq === this.playSeq) this.state.paused = true;
   }
@@ -223,8 +223,9 @@ export class TemporalModule<T extends object = any, P extends Paths<T> = Paths<T
    * @param json The serialized session JSON produced by `export()`.
    * @param reviver Optional reviver function used by `JSON.parse`.
    */
-  public import(json: string, reviver?: JSONReviver, start = this.state.currentFrame, resume = !this.state.paused, forward = this.state.forward): void {
+  public import(json: string, reviver?: JSONReviver, start?: number, resume?: boolean, forward?: boolean): void {
     setPath(this.state, "*", JSON.parse(json, reviver) as TemporalState<T, P>);
+    (start ??= this.state.currentFrame), (resume ??= !this.state.paused), (forward ??= this.state.forward);
     this.timestamp = performance.now();
     this.state.paused = false; // Shield import reconstruction from being recorded into history
     for (const [rid, rtr] of this.deps) {

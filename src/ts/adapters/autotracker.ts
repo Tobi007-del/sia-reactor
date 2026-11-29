@@ -4,8 +4,6 @@ import type { EffectOptions } from "@defs/reactor";
 import type { WildPaths, DeepReadonly } from "@defs/obj";
 import { canHandle, nuke } from "@utils/obj";
 
-export let activeTracker: Autotracker<any> | null = null;
-
 // ===========================================================================
 // The S.I.A (State & Intent Architecture) `AutoTracker`
 // ===========================================================================
@@ -92,9 +90,9 @@ export class Autotracker<T extends object> {
     if (!this.isTracking || !path || (this.autortr && this.autortr !== rtr)) return path;
     let paths = this.deps.get(rtr);
     if (!prune && !paths) paths = (this.deps.set(rtr, (paths = new Set())), paths);
-    if (path.startsWith(this.lastPath + ".")) {
+    if (paths && path.startsWith(this.lastPath + ".")) {
       const child = path.slice(this.lastPath!.length + 1);
-      (strict || (!child.includes("Symbol(") && child !== "length" && !/^\d+$/.test(child))) && paths!.delete(this.lastPath!); // #SENSITIVE
+      (strict || (!child.includes("Symbol(") && child !== "length" && !/^\d+$/.test(child))) && paths.delete(this.lastPath!); // #SENSITIVE
     }
     return !prune && paths!.add((this.lastPath = path)), path;
   }

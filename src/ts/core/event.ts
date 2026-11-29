@@ -94,8 +94,8 @@ export class ReactorEvent<T extends object, P extends WildPaths<T> = WildPaths<T
    */
   public resolve(message?: string): void {
     if (!this.rejectable) return this.reactor.log(`[ReactorEvent] Ignored \`resolve()\` call on a non-rejectable ${this.staticType} at "${this.path}"`);
-    if (this.eventPhase !== ReactorEvent.CAPTURING_PHASE) this.reactor.log(`[ReactorEvent] Resolving an intent on ${this.staticType} at "${this.path}" outside of the capture phase is unadvised.`);
-    if (this.rejectable) this.reactor.log(`[ReactorEvent] ${(this._resolved = message || `${this.staticType} intent resolved at "${this.path}"`)}`);
+    if (this.eventPhase === ReactorEvent.BUBBLING_PHASE) this.reactor.log(`[ReactorEvent] Resolving an intent on ${this.staticType} at "${this.path}" in the bubbling phase is unadvised.`);
+    this.reactor.log(`[ReactorEvent] ${(this._resolved = message || `${this.staticType} intent resolved at "${this.path}"`)}`);
   }
   /** Rejection reason for rejectable events. */
   public get rejected(): string {
@@ -109,8 +109,8 @@ export class ReactorEvent<T extends object, P extends WildPaths<T> = WildPaths<T
    */
   public reject(reason?: string): void {
     if (!this.rejectable) return this.reactor.log(`[ReactorEvent] Ignored \`reject()\` call on a non-rejectable ${this.staticType} at "${this.path}"`);
-    if (this.eventPhase !== ReactorEvent.CAPTURING_PHASE) this.reactor.log(`[ReactorEvent] Rejecting an intent on ${this.staticType} at "${this.path}" outside of the capture phase is unadvised.`);
-    if (this.rejectable) this.reactor.log(`[ReactorEvent] ${(this._rejected = reason || `${this.staticType} intent rejected at "${this.path}"`)}`);
+    if (this.eventPhase === ReactorEvent.BUBBLING_PHASE) this.reactor.log(`[ReactorEvent] Rejecting an intent on ${this.staticType} at "${this.path}" in the bubbling phase is unadvised.`);
+    this.reactor.log(`[ReactorEvent] ${(this._rejected = reason || `${this.staticType} intent rejected at "${this.path}"`)}`);
   }
 
   /** Returns event path values from target to root in bubbling order. */

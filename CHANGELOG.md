@@ -1,5 +1,11 @@
 # sia-reactor
 
+## 1.0.1
+
+### Patch Changes
+
+- Preserve causal order and single-wave integrity in synchronous watcher reactions, improve abort signal cleanup on once listeners and reactor reset, and refine event phase handling
+
 ## 1.0.0
 
 ### Major Changes

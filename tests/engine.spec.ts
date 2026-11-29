@@ -166,6 +166,28 @@ describe("S.I.A. Engine: 10,000 RPM Stress Test", () => {
       // The effect should no longer fire after cleanup
       expect(runCount).toBe(2);
     });
+
+    it("must preserve latest payload, causal order, and single-wave integrity during synchronous watcher reactions", async () => {
+      const state = reactive({ x: 0, intent: { src: "a" }, state: { src: "a" } });
+      const seenX: number[] = [];
+      const order: string[] = [];
+
+      // 1. Re-mutating the same path inside a watcher must keep the latest payload
+      state.watch("x", (v) => v === 1 && (state.x = 2));
+      state.on("x", (e) => seenX.push(e.value));
+      state.x = 1;
+
+      // 2. Derived writes and tick() inside a watcher must stay causal and fire once
+      state.watch("intent.src", (v) => ((state.state.src = v), state.tick()));
+      state.on("intent.src", () => order.push("intent.src"));
+      state.on("state.src", () => order.push("state.src"));
+      state.intent.src = "b";
+
+      await Promise.resolve();
+
+      expect(seenX).toEqual([2]);
+      expect(order).toEqual(["intent.src", "state.src"]);
+    });
   });
 
   // ===========================================================================

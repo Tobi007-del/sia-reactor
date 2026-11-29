@@ -126,7 +126,7 @@ export abstract class BaseReactorModule<T extends object = any, Config extends P
         const paths = this.getPaths(rid);
         for (let i = 0, len = paths.length; i < len; i++) {
           const _path = paths[i];
-          setPath(val, _path, getPath(snap, !this.config.mirrorReads ? _path : mirror(_path)));
+          setPath(val, _path, getPath(snap, !this.config.mirrorReads ? _path : mirror(_path, snap)));
         }
       }
       _nest ? setPath(res!, rid as any, val) : (res = val); // allows merging with path-like ids
