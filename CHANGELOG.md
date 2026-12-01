@@ -1,5 +1,11 @@
 # sia-reactor
 
+## 1.0.2
+
+### Patch Changes
+
+- Temporal pruning jumps back to frame if desired index is ahead in time
+
 ## 1.0.1
 
 ### Patch Changes

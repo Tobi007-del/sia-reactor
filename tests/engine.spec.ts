@@ -247,6 +247,7 @@ describe("S.I.A. Engine: 10,000 RPM Stress Test", () => {
       temporalModule.prune(0);
       expect(temporalModule.state.history.length).toBe(0);
       expect(temporalModule.state.currentFrame).toBe(0);
+      expect(state.count).toBe(0);
     });
 
     it("must solve the 'Explicit Undefined' paradox using hadKey flags", () => {
