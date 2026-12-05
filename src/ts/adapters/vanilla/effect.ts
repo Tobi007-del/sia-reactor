@@ -1,4 +1,4 @@
-import { NIL } from "@core/consts";
+import { DEF_HOOK_OPTS } from "@core/consts";
 import type { EffectOptions } from "@defs/reactor";
 import { Autotracker, withTracker } from "../autotracker";
 
@@ -12,14 +12,18 @@ import { Autotracker, withTracker } from "../autotracker";
  * @example
  * const stop = effect(() => console.log(state.count));
  */
-export function effect(callback: () => void, options: EffectOptions = NIL): () => void {
-  const atrkr = new Autotracker();
+export function effect(callback: () => void, options?: EffectOptions): () => void {
+  const atrkr = new Autotracker(),
+    opts = toHookOpts(options);
   let destroyed = false;
   const cleanup = () => ((destroyed = true), atrkr.destroy());
   (function execute() {
     if (destroyed) return;
     withTracker(atrkr, callback);
-    options.once ? cleanup() : atrkr.callback(execute, options);
+    opts.once ? cleanup() : atrkr.callback(execute, opts);
   })();
   return cleanup;
 }
+
+/** Normalizes hook options so async subscriptions default `dedupe` to `true` without allocating on default/sync/explicit calls. */
+export const toHookOpts = (options = DEF_HOOK_OPTS) => (options === DEF_HOOK_OPTS || options.sync || "dedupe" in options ? options : { ...options, dedupe: true });

@@ -1,11 +1,12 @@
 import { useSyncExternalStore, useRef, useCallback } from "react";
 import { useISOLayoutEffect } from "../utils";
-import { NIL, NOOP } from "@core/consts";
+import { NOOP } from "@core/consts";
 import { Reactor } from "@core/reactor";
 import { type Reactive, getReactor } from "@core/mixins";
 import type { EffectOptions, ReactorBuild } from "@defs/reactor";
 import type { DeepReadonly } from "@defs/obj";
 import { Autotracker, withTracker } from "../../autotracker";
+import { toHookOpts } from "../../vanilla/effect";
 
 /**
  * Subscribes to a derived slice of Reactor state.
@@ -28,7 +29,7 @@ import { Autotracker, withTracker } from "../../autotracker";
  * const rtr = new Reactor({ user: { name: "Kosi" } });
  * const c = useSelector(rtr, (s) => s.user.name);
  */
-export function useSelector<T extends object, R>(target: T | Reactor<T> | Reactive<T>, sel: (state: T) => R, eq: (prev: R | undefined, next: R) => boolean = Object.is, options: EffectOptions = NIL, build?: ReactorBuild<T>): R {
+export function useSelector<T extends object, R>(target: T | Reactor<T> | Reactive<T>, sel: (state: T) => R, eq: (prev: R | undefined, next: R) => boolean = Object.is, options?: EffectOptions, build?: ReactorBuild<T>): R {
   const rtrRef = useRef<Reactor<T>>(),
     tgtRef = useRef<T | Reactor<T> | Reactive<T>>(), // HMR Survival
     rtr = tgtRef.current !== target || !rtrRef.current ? ((tgtRef.current = target), (rtrRef.current = getReactor(target, true, build))) : rtrRef.current,
@@ -39,7 +40,7 @@ export function useSelector<T extends object, R>(target: T | Reactor<T> | Reacti
     selRef = useRef(sel),
     eqRef = useRef(eq),
     optsRef = useRef(options);
-  (selRef.current = sel), (eqRef.current = eq), (optsRef.current = options); // preventing staleness
+  (selRef.current = sel), (eqRef.current = eq), (optsRef.current = toHookOpts(options)); // preventing staleness
   const getSnapshot = useCallback(() => {
       const next = withTracker(atrkr, () => selRef.current(rtr.core), rtr);
       return eqRef.current(sliceRef.current, next) ? sliceRef.current! : (sliceRef.current = next);
@@ -61,7 +62,7 @@ export function useSelector<T extends object, R>(target: T | Reactor<T> | Reacti
  * @example
  * useAnySelector(() => store.user.name + spouseStore.user.name);
  */
-export function useAnySelector<R>(sel: () => R, eq = Object.is, options: EffectOptions = NIL): R {
+export function useAnySelector<R>(sel: () => R, eq = Object.is, options?: EffectOptions): R {
   const atrkrRef = useRef<Autotracker<any>>(),
     atrkr = (atrkrRef.current ||= new Autotracker()),
     notifyRef = useRef<() => void>(NOOP),
@@ -69,7 +70,7 @@ export function useAnySelector<R>(sel: () => R, eq = Object.is, options: EffectO
     selRef = useRef(sel),
     eqRef = useRef(eq),
     optsRef = useRef(options);
-  (selRef.current = sel), (eqRef.current = eq), (optsRef.current = options); // preventing staleness
+  (selRef.current = sel), (eqRef.current = eq), (optsRef.current = toHookOpts(options)); // preventing staleness
   const getSnapshot = useCallback(() => {
       const next = withTracker(atrkr, () => selRef.current());
       return eqRef.current(sliceRef.current, next) ? sliceRef.current! : (sliceRef.current = next);
@@ -113,7 +114,7 @@ export function useSelectorSnapshot<T extends object, R>(target: T | Reactor<T> 
     eqRef = useRef(eq),
     optsRef = useRef(options);
   rtr.config.referenceTracking = rtr.config.smartCloning = true;
-  (optsRef.current = options), (selRef.current = sel), (eqRef.current = eq); // preventing staleness
+  (optsRef.current = toHookOpts(options)), (selRef.current = sel), (eqRef.current = eq); // preventing staleness
   const getSnapshot = useCallback(() => {
       const next = selRef.current(atrkr.tracked(rtr.snapshot()));
       return eqRef.current(sliceRef.current, next) ? sliceRef.current! : (sliceRef.current = next);

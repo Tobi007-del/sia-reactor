@@ -243,8 +243,8 @@ export const fanoutOptsArr = ["merge", "depth", "atomic", "skipUndef"] as const;
  */
 export function mergeObjs<T1 extends object, T2 extends object>(o1?: T1 | null, o2?: T2 | null, config?: { crossRealms?: boolean; skipUndef?: boolean }, pojocheck?: boolean): DeepMerge<T1, T2>;
 export function mergeObjs(o1?: any, o2?: any, config = NIL, pojocheck = true): any {
-  if (pojocheck && (!isPOJO(o1 || NIL, config) || !isPOJO(o2 || NIL, config))) return o2;
-  (o1 ||= {}), (o2 ||= {});
+  if (pojocheck && (!isPOJO(o1 ?? NIL, config) || !isPOJO(o2 ?? NIL, config))) return o2;
+  (o1 ??= {}), (o2 ??= {});
   const merged = config.skipUndef ? { ...o1 } : { ...o1, ...o2 };
   if (config.skipUndef) {
     const keys = Object.keys(o1);

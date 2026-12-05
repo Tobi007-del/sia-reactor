@@ -44,9 +44,12 @@ export class Reactor<T extends object> {
   /** Configuration options for this reactor instance. */
   public config: Omit<ReactorBuild<T>, "debug">;
   /** Whether this reactor instance is currently batching updates, a window view into the engine timing */
-  public isBatching = false; // Async Batching
-  protected queue?: Set<() => void>; // Tasks to run after flush
-  protected batch?: Map<Paths<T>, Payload<T>>; // Batched payloads to flush async
+  public waiting = false; // Async Batching
+  protected pending = false; // Deferred post-flush stalled drain when flush() ran inside a tick
+  protected ticker = 0; // Active tick nesting depth
+  protected staged?: Map<Paths<T>, Payload<T>>; // Batched payloads to flush async
+  protected stalled?: Set<() => void>; // Tasks to run after flush
+  protected squashed?: Map<Listener<T>, [ListenerRecord<T>, REvent<T>, REvent<T>["type"], REvent<T>["currentTarget"], number]>; // Deduped listener runs per tick
   protected lineage?: WeakMap<object, (object | string)[]>; // { parent, key }: uses maths to avoid extra allocations for pairs
   protected snapCache?: WeakMap<object, any>;
   protected proxyCache = new WeakMap<object, any>();
@@ -97,10 +100,10 @@ export class Reactor<T extends object> {
             if (!cords && !wildcords) continue;
             const target: Target<T> = { path: currPath, value, key: keyStr as PathKey<T>, hadKey: true, object: receiver },
               payload = { type: "get", target, currentTarget: target, root: this.core, reactor: this, rejectable, ...CTX.meta } as Payload<T, Paths<T>>;
-            if (cords) value = this.mediate(currPath, payload, "get", cords);
+            if (cords) value = this.mediate(payload, "get", cords);
             if (!wildcords) continue;
             target.value = value;
-            value = this.mediate("*", payload, "get", wildcords);
+            value = this.mediate(payload, "get", wildcords);
           } // Mediators
         }
         return this.proxied(value, rejectable, indiffable, object, keyStr, fullPath);
@@ -133,19 +136,22 @@ export class Reactor<T extends object> {
             const target: Target<T> = { path: currPath, value, oldValue, key: keyStr as PathKey<T>, hadKey, object: receiver },
               payload = { type: "set", target, currentTarget: target, root: this.core, reactor: this, terminated, rejectable, ...CTX.meta } as Payload<T, Paths<T>>;
             if (cords) {
-              const result = this.mediate(currPath, payload, "set", cords);
+              const result = this.mediate(payload, "set", cords);
               if (!(terminated ||= payload.terminated!)) value = result;
             }
             if (!wildcords) continue;
             target.value = value;
-            const result = this.mediate("*", payload, "set", wildcords);
+            const result = this.mediate(payload, "set", wildcords);
             if (!(terminated ||= payload.terminated!)) value = result;
           } // Mediators
         }
         if (terminated) return this.log(`🛡️ [\`set\` Trap] Terminated for "${keyStr}" on [${paths}]`), true; // soft rejection if terminated
         const success = !this.config.preserveContext ? (((object as any)[key] = value), true) : Reflect.set(object, key, value, receiver);
         if (!success) return this.log(`❌ [\`set\` Trap] Failed for "${keyStr}" on [${paths}]`), false; // hard rejection if failed
-        if (this.config.referenceTracking && !unchanged) this.config.smartCloning && this.stamp(object), (this.unlink(safeOldValue, object, keyStr), this.link(safeValue, object, keyStr));
+        if (this.config.referenceTracking) {
+          if (this.setters || this.config.set) unchanged = this.config.equalityFunction!((safeValue = value?.[RAW] || value), safeOldValue);
+          if (!unchanged) this.config.smartCloning && this.stamp(object), (this.unlink(safeOldValue, object, keyStr), this.link(safeValue, object, keyStr));
+        }
         if (this.watchers || this.listeners)
           for (let i = 0; i < loopLen; i++) {
             const currPath = (this.config.lineageTracing ? paths[i] : fullPath) as Paths<T>,
@@ -175,11 +181,11 @@ export class Reactor<T extends object> {
             const target: Target<T> = { path: currPath, value, oldValue, key: keyStr as PathKey<T>, hadKey, object: receiver },
               payload = { type: "delete", target, currentTarget: target, root: this.core, reactor: this, rejectable, ...CTX.meta } as Payload<T, Paths<T>>;
             if (cords) {
-              const result = this.mediate(currPath, payload, "delete", cords);
+              const result = this.mediate(payload, "delete", cords);
               if (!(terminated ||= payload.terminated!)) value = result;
             }
             if (!wildcords) continue;
-            const result = this.mediate("*", payload, "delete", wildcords);
+            const result = this.mediate(payload, "delete", wildcords);
             if (!(terminated ||= payload.terminated!)) value = result;
           } // Mediators
         }
@@ -255,30 +261,27 @@ export class Reactor<T extends object> {
     if (es) for (let i = 0, len = es.length; i < len; i += 2) this.stamp(es[i], false, seen); // walk up the tree; stamp parents
   }
 
-  public mediate<P extends WildPaths<T>>(path: WildPaths<T>, payload: Payload<T, P>, type: "get", cords: GetterRecord<T>[]): PathValue<T, P>;
-  public mediate<P extends WildPaths<T>>(path: WildPaths<T>, payload: Payload<T, P>, type: "set", cords: SetterRecord<T>[]): PathValue<T, P>;
-  public mediate<P extends WildPaths<T>>(path: WildPaths<T>, payload: Payload<T, P>, type: "delete", cords: DeleterRecord<T>[]): PathValue<T, P>;
-  public mediate<P extends WildPaths<T>>(path: WildPaths<T>, payload: Payload<T, P>, type: "get" | "set" | "delete", cords: Array<GetterRecord<T> | SetterRecord<T> | DeleterRecord<T>>) {
+  public mediate<P extends WildPaths<T>>(payload: Payload<T, P>, type: "get", cords: GetterRecord<T>[]): PathValue<T, P>;
+  public mediate<P extends WildPaths<T>>(payload: Payload<T, P>, type: "set", cords: SetterRecord<T>[]): PathValue<T, P>;
+  public mediate<P extends WildPaths<T>>(payload: Payload<T, P>, type: "delete", cords: DeleterRecord<T>[]): PathValue<T, P>;
+  public mediate<P extends WildPaths<T>>(payload: Payload<T, P>, type: "get" | "set" | "delete", cords: Array<GetterRecord<T> | SetterRecord<T> | DeleterRecord<T>>) {
     let terminated = false,
-      value = payload.target.value,
-      killed = false; // mediator called when necessary & ready for the argument work, all facts (params) are brought to the table so no `?.`
+      value = payload.target.value; // mediator called when necessary & ready for the argument work, all facts (params) are brought to the table so no `?.`
     const isGet = type === "get",
       isSet = type === "set",
-      mediators = isGet ? this.getters : isSet ? this.setters : this.deleters,
       scords = cords.slice();
     for (let slen = scords.length, i = !isGet ? 0 : slen - 1, len = !isGet ? slen : -1; i !== len; i += !isGet ? 1 : -1) {
       const cord = scords[i];
       if ((cord as any)._dead) continue;
+      if (cord.once) cord.clup();
       const response: any = isGet ? (cord as GetterRecord<T>).cb(value, payload as Payload<T>) : isSet ? (cord as SetterRecord<T>).cb(value, terminated, payload as Payload<T>) : (cord as DeleterRecord<T>).cb(terminated, payload as Payload<T>); // all will mediate
       if (isGet || !(terminated ||= payload.terminated = response === TERMINATOR)) value = response as PathValue<T, P>;
-      if (cord.once) (killed = (cord as any)._dead = true), cord.sclup?.();
     }
-    if (killed) for (let i = cords.length - 1; i >= 0; i--) if ((cords[i] as any)._dead) cords.splice(i, 1), !cords.length && mediators!.delete(path);
     return value; // set - FIFO, get - LIFO
   }
 
   public notify<P extends Paths<T>>(path: P, payload: Payload<T, P>): void {
-    this.listeners && this.schedule(path, payload); // batch is undefined till listeners are available
+    this.listeners && this.stage(path, payload); // staged is undefined till listeners are available
     if (!this.watchers) return;
     const cords = this.watchers.get(path) as Array<WatcherRecord<T, P>> | undefined,
       wildcords = this.watchers.get("*") as Array<WatcherRecord<T, "*">> | undefined,
@@ -286,28 +289,24 @@ export class Reactor<T extends object> {
     for (let pass = 0; pass < 2; pass++) {
       const list = pass ? wildcords : cords;
       if (!list) continue;
-      let killed = false;
-      const key: WildPaths<T> = pass ? "*" : path,
-        slist = pass ? wildscords! : list.slice();
+      const slist = pass ? wildscords! : list.slice();
       for (let i = 0, len = slist.length; i < len; i++) {
         const cord = slist[i];
         if ((cord as any)._dead) continue;
+        if (cord.once) cord.clup();
         cord.cb(payload.target.value as any, payload as any); // watchers do not terminate as they're after the OP
-        if (cord.once) (killed = (cord as any)._dead = true), cord.sclup?.();
       }
-      if (killed) for (let i = list.length - 1; i >= 0; i--) if ((list[i] as any)._dead) list.splice(i, 1), !list.length && this.watchers.delete(key);
     }
   }
-  protected schedule<P extends Paths<T>>(path: P, payload: Payload<T, P>): void {
-    this.batch ??= new Map();
-    this.batch.set(path, payload as Payload<T>), !this.isBatching && this.initBatching();
+  protected stage<P extends Paths<T>>(path: P, payload: Payload<T, P>): void {
+    (this.staged ??= new Map()).set(path, payload as Payload<T>), !this.waiting && this.defer();
   }
-  protected initBatching(): void {
-    (this.isBatching = true), this.config.batchingFunction!(() => this.flush()); // do the `!isBatching` check outisde so the func cost is only on first batch
+  protected defer(): void {
+    (this.waiting = true), this.config.batchingFunction!(() => this.flush()); // do the `!waiting` check outisde so the func cost is only on first staged
   }
   protected flush(): void {
-    (this.isBatching = false), this.batch && this.tick(this.batch.keys()); // not slowing dis down with a `?.size` since it's like always filled, rather pay the empty iterator cost once when empty
-    if (this.queue?.size) for (const task of this.queue) task(), this.queue.delete(task); // you can still stall with an empty batch, slower `?.`, almost always empty; this or empty Iterator cost
+    (this.waiting = false), this.staged && this.tick(this.staged.keys()); // not slowing dis down with a `?.size` since it's like always filled, rather pay the empty iterator cost once when empty
+    this.ticker ? (this.pending = true) : this.drain(); // you can still stall with an empty staged
   }
 
   public wave<P extends Paths<T>>(path: P, payload: Payload<T, P>): void {
@@ -340,8 +339,7 @@ export class Reactor<T extends object> {
   protected fire([path, object, value]: ReturnType<typeof getTrailRecords<T>>[number], e: REvent<T>, isCapture: boolean, cords = this.listeners!.get(path)): void {
     if (!cords) return; // not doing `.listeners?.` in param cuz this is called in a loop and internally, listeners are defined before this is touched
     e.type = path !== e.target.path ? "update" : e.staticType; // `update` for ancestors
-    e.currentTarget = { path, value, oldValue: e.type !== "update" ? e.target.oldValue : undefined, key: (e.type !== "update" ? path : path.slice(path.lastIndexOf(".") + 1) || "") as PathKey<T>, hadKey: e.type !== "update" ? e.target.hadKey : true, object: object as PathBranchValue<T> };
-    let killed = false;
+    e.currentTarget = { path, value, oldValue: e.type !== "update" ? e.target.oldValue : undefined, key: (e.type !== "update" ? e.target.key : path.slice(path.lastIndexOf(".") + 1) || "") as PathKey<T>, hadKey: e.type !== "update" ? e.target.hadKey : true, object: object as PathBranchValue<T> };
     const scords = cords.slice();
     for (let i = 0, len = scords.length, tDepth; i < len; i++) {
       const cord = scords[i];
@@ -351,32 +349,52 @@ export class Reactor<T extends object> {
         tDepth ??= getDepth(e.target.path); // calc only if ever needed
         if (tDepth > cord.lDepth! + cord.depth!) continue;
       }
-      cord.cb(e);
-      if (cord.once) (killed = (cord as any)._dead = true), cord.sclup?.();
+      if (cord.dedupe && this.ticker) {
+        const prev = this.squashed?.get(cord.cb);
+        prev && prev[0] !== cord && prev[0].once && !(prev[0] as any)._dead && prev[0].clup(); // retire live superseded once cord before overwriting
+        (this.squashed ??= new Map()).set(cord.cb, [cord, e, e.type, e.currentTarget, e.eventPhase]); // snapshot mutable event fields across wave phases
+      } else cord.once && cord.clup(), cord.cb(e);
     }
-    if (killed) for (let i = cords.length - 1; i >= 0; i--) if ((cords[i] as any)._dead) cords.splice(i, 1), !cords.length && this.listeners!.delete(path);
   }
 
   /**
    * Flushes queued listener payloads.
    * @param paths Optional path(s) to flush.
    * @example
-   * rtr.tick(); // to flush all paths in batch or pass "*" wildcard
+   * rtr.tick(); // to flush all paths in staged or pass "*" wildcard
    * @example
    * rtr.tick("user.profile.name");
    */
   public tick(paths?: WildPaths<T> | Iterable<WildPaths<T>>): void {
-    if (!paths || paths === "*") return this.flush(); // we are sure listeners are defined before waving since batch depends on them
-    if ("string" === typeof paths) {
-      const payload = this.batch?.get(paths) as Payload<T, Paths<T>> | undefined;
-      return payload && (this.batch!.delete(paths), this.wave(paths, payload));
+    if (!paths || paths === "*") return this.flush(); // we are sure listeners are defined before waving since staged depends on them
+    let pending = false;
+    this.ticker++;
+    try {
+      if ("string" === typeof paths) this.commit(paths);
+      else
+        for (const path of paths) {
+          if (path === "*" && (this.flush(), true)) break; // * in iterable tweaks flush order
+          this.commit(path as Paths<T>);
+        }
+    } finally {
+      if (!--this.ticker) (pending = this.pending), (this.pending = false), this.squashed?.size && this.apply(); // reset pending before drain so errors never leak it
     }
-    for (const path of paths) {
-      if (path === "*") return this.flush(); // * in iterable tweaks flush order
-      const payload = this.batch?.get(path) as Payload<T, Paths<T>> | undefined;
-      if (payload) this.batch!.delete(path), this.wave(path, payload);
+    pending && this.drain(); // runs after finally so stalled tasks skip on throw
+  }
+  protected commit<P extends Paths<T>>(path: P, payload = this.staged?.get(path)): void {
+    if (payload) this.staged!.delete(path), this.wave(path, payload as Payload<T, Paths<T>>);
+  }
+  protected apply(entries = [...this.squashed!.values()]): void {
+    this.squashed!.clear(); // clear upfront so inner ticks inside callbacks don't collide
+    for (let i = 0, len = entries.length; i < len; i++) {
+      const [cord, ev, type, ct, phase] = entries[i];
+      if (!(cord as any)._dead) cord.once && cord.clup(), (ev.type = type), (ev.currentTarget = ct), (ev.eventPhase = phase), cord.cb(ev); // clup before cb prevents re-entry and allows re-arming
     }
   }
+  protected drain(): void {
+    if (this.stalled?.size) for (const task of this.stalled) task(), this.stalled.delete(task); // slower `?.`, almost always empty; this or empty Iterator cost
+  }
+
   /**
    * Queues a task to run after the current flush cycle.
    * @param task Task callback.
@@ -385,15 +403,15 @@ export class Reactor<T extends object> {
    * rtr.stall(task);
    */
   public stall(task: () => any): void {
-    (this.queue ??= new Set()).add(task), !this.isBatching && this.initBatching();
+    (this.stalled ??= new Set()).add(task), !this.waiting && this.defer();
   }
   /**
    * Removes a queued post-flush task.
    * @param task Task callback.
-   * @returns `undefined` when no queue, `false` when queue exist but callback is not found, `true` when removed.
+   * @returns `undefined` when no stalled tasks exist, `false` when stalled tasks exist but callback is not found, `true` when removed.
    */
   public nostall(task: () => any): boolean | undefined {
-    return this.queue?.delete(task);
+    return this.stalled?.delete(task);
   }
 
   public context<P extends WildPaths<T>>(path: P): Target<T, P> {
@@ -403,8 +421,8 @@ export class Reactor<T extends object> {
     return { path, value: getPath(this.core, path), key, hadKey: !object || key in object, object };
   }
   protected binded<Cb>(cord: GetterRecord<T> | SetterRecord<T> | DeleterRecord<T> | WatcherRecord<T> | ListenerRecord<T>, sig?: AbortSignal): Cb {
-    if (sig && !(cord as any)._dead) sig.aborted ? cord.clup() : sig.addEventListener("abort", cord.clup, { once: true }); // once incase spec changes, memory leaks too
-    return (cord.sclup = !sig || sig.aborted || (cord as any)._dead ? NOOP : () => sig.removeEventListener("abort", cord.clup)), cord.clup as Cb;
+    if (sig && !(cord as any)._dead) sig.aborted ? cord.clup() : (sig.addEventListener("abort", cord.clup, { once: true }), (cord.sclup = () => sig.removeEventListener("abort", cord.clup))); // once incase spec changes, memory leaks too
+    return cord.clup as Cb;
   }
   protected cloned<O>(target: O, raw: boolean, seen = new WeakMap()): O {
     if (!target || "object" !== typeof target) return target;
@@ -431,22 +449,20 @@ export class Reactor<T extends object> {
   }
 
   protected onSync<P extends WildPaths<T>>(key: "get" | "set" | "delete" | "watch", path: P, cb: any, opts: SyncOptions | undefined, onInit: (type?: "set" | "delete") => void = NOOP): () => boolean | undefined {
-    const { once = false, signal, lazy = false, init = false, initType } = parseEvtOpts(opts, EVT_OPTS.MEDIATOR),
-      store = (this[`${key}${key.endsWith("t") ? "t" : ""}ers` as "getters"] ??= new Map()) as Map<WildPaths<T>, Array<GetterRecord<T> | SetterRecord<T> | DeleterRecord<T> | WatcherRecord<T>>>;
+    const { once = false, signal, lazy = false, init = false, initType } = parseEvtOpts(opts, EVT_OPTS.MEDIATOR);
+    if (signal?.aborted) return NOOP as () => undefined;
+    const store = (this[`${key}${key.endsWith("t") ? "t" : ""}ers` as "getters"] ??= new Map()) as Map<WildPaths<T>, Array<GetterRecord<T> | SetterRecord<T> | DeleterRecord<T> | WatcherRecord<T>>>;
     let cords = store.get(path),
       cord: GetterRecord<T> | SetterRecord<T> | DeleterRecord<T> | WatcherRecord<T> | undefined;
     if (cords)
       for (let i = 0, len = cords.length; i < len; i++) {
         const excord = cords[i];
-        if (Object.is(excord.cb, cb)) {
-          cord = excord;
-          break;
-        }
+        if (Object.is(excord.cb, cb) && ((cord = excord), true)) break;
       }
     if (cord) return cord.clup;
     let task: () => void;
-    cord = { cb, once, clup: () => (lazy && this.nostall(task), this[`no${key}` as "noget"](path, cb)) };
-    task = () => (cords ?? (store.set(path, (cords = [])), cords)).push(cord);
+    cord = { cb, once, clup: () => (lazy && this.nostall(task), this[`no${key}` as "noget"](path, cb)), sclup: NOOP };
+    task = () => ((lazy ? store.get(path) : cords) ?? (store.set(path, (cords = [])), cords)).push(cord);
     lazy ? this.stall(task) : task(), init && (init !== "auto" || hasPath(this.core, path)) && onInit(initType);
     return this.binded(cord!, signal);
   } // add synchronous
@@ -455,7 +471,7 @@ export class Reactor<T extends object> {
     if (!cords) return undefined;
     for (let i = 0, len = cords.length; i < len; i++) {
       const cord = cords[i];
-      if (Object.is(cord.cb, cb)) return cord.sclup!(), cords.splice(i, 1), !cords.length && store!.delete(path), ((cord as any)._dead = true);
+      if (Object.is(cord.cb, cb)) return cord.sclup(), cords.splice(i, 1), !cords.length && store!.delete(path), ((cord as any)._dead = true);
     }
     return false;
   } // remove synchronous
@@ -537,7 +553,7 @@ export class Reactor<T extends object> {
    * const cleanup = rtr.watch("user.name", (value) => console.log(value));
    */
   public watch<P extends WildPaths<T>>(path: P, callback: Watcher<T, P>, options?: SyncOptions): WatcherRecord<T>["clup"] {
-    return this.onSync("watch", path, callback, options, (type) => (!type ? ((target) => callback(target.value, { type: "init", target, currentTarget: target, root: this.core, rejectable: false } as Payload<T, P>))(this.context(path)) : (force(() => (type === "set" ? setPath(this.core, path, getPath(this.core, path)) : deletePath(this.core, path))), this.tick(path)))); // no tick since sync
+    return this.onSync("watch", path, callback, options, (type) => (!type ? ((target) => callback(target.value, { type: "init", target, currentTarget: target, root: this.core, reactor: this, rejectable: false } as Payload<T, P>))(this.context(path)) : (force(() => (type === "set" ? setPath(this.core, path, getPath(this.core, path)) : deletePath(this.core, path))), this.tick(path)))); // no tick since sync
   }
   /** Registers a watcher for a path that only triggers once. */
   public wonce<P extends WildPaths<T>>(path: P, callback: Watcher<T, P>, options?: SyncOptions): WatcherRecord<T>["clup"] {
@@ -564,20 +580,18 @@ export class Reactor<T extends object> {
    * const cleanup = rtr.on("user.name", (e) => console.log(e.type, e.path));
    */
   public on<P extends WildPaths<T>, const D extends number = MaxDepth>(path: P, callback: Listener<T, P, D>, options?: ListenerOptions<D>): ListenerRecord<T, P, D>["clup"] {
+    const { capture = false, once = false, dedupe = false, signal, init = false, initType: type, depth } = parseEvtOpts(options, EVT_OPTS.LISTENER);
+    if (signal?.aborted) return NOOP as () => undefined;
     this.listeners ??= new Map();
-    const { capture = false, once = false, signal, init = false, initType: type, depth } = parseEvtOpts(options, EVT_OPTS.LISTENER);
     let cords = this.listeners.get(path),
       cord: ListenerRecord<T> | undefined;
     if (cords)
       for (let i = 0, len = cords.length; i < len; i++) {
         const excord = cords[i];
-        if (Object.is(excord.cb, callback) && capture === excord.capture) {
-          cord = excord;
-          break;
-        }
+        if (Object.is(excord.cb, callback) && capture === excord.capture && ((cord = excord), true)) break;
       }
     if (cord) return cord.clup;
-    cord = { cb: callback as Listener<T>, capture, depth: depth as MaxDepth, once, clup: () => this.off<P, D>(path, callback, options), lDepth: depth !== undefined ? getDepth(path) : depth };
+    cord = { cb: callback as Listener<T>, capture, depth: depth as MaxDepth, once, dedupe: !capture && dedupe, clup: () => this.off<P, D>(path, callback, options), sclup: NOOP, lDepth: depth !== undefined ? getDepth(path) : depth };
     (cords ?? (this.listeners.set(path, (cords = [])), cords)).push(cord!);
     if (init && (init !== "auto" || hasPath(this.core, path))) !type ? ((target) => callback(new ReactorEvent<T, P>({ type: "init", target, currentTarget: target, root: this.core, reactor: this, rejectable: false }) as REvent<T, P, D>))(this.context(path)) : (force(() => (type === "set" ? setPath(this.core, path, getPath(this.core, path)) : deletePath(this.core, path))), this.tick(path)); // tick since async
     return this.binded(cord!, signal);
@@ -603,7 +617,7 @@ export class Reactor<T extends object> {
     const { capture = false } = parseEvtOpts(options, EVT_OPTS.LISTENER);
     for (let i = 0, len = cords.length; i < len; i++) {
       const cord = cords[i];
-      if (Object.is(cord.cb, callback) && cord.capture === capture) return cord.sclup!(), cords.splice(i, 1), !cords.length && this.listeners!.delete(path), ((cord as any)._dead = true);
+      if (Object.is(cord.cb, callback) && cord.capture === capture) return cord.sclup(), cords.splice(i, 1), !cords.length && this.listeners!.delete(path), ((cord as any)._dead = true);
     }
     return false;
   }
@@ -637,10 +651,11 @@ export class Reactor<T extends object> {
   /** Resets this reactor instance to its initial state. */
   public reset(): void {
     for (const store of [this.getters, this.setters, this.deleters, this.watchers, this.listeners]) {
-      if (store) for (const cords of store.values()) for (let i = 0, len = cords.length; i < len; i++) ((cords[i] as any)._dead = true), cords[i].sclup?.(); // mid-wave safe
+      if (store) for (const cords of store.values()) for (let i = 0, len = cords.length; i < len; i++) ((cords[i] as any)._dead = true), cords[i].sclup(); // mid-wave safe
       store?.clear();
     }
-    this.batch?.clear(), this.queue?.clear(), (this.isBatching = false);
+    this.staged?.clear(), this.stalled?.clear(), this.squashed?.clear();
+    this.waiting = this.pending = false;
   }
   public destroy(): void {
     if (this.modules) for (const mdle of this.modules) mdle.destroy();

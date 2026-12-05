@@ -1,4 +1,4 @@
-import { ReactorBuild, ReactorMeta } from "@defs/reactor";
+import { ReactorBuild, ReactorMeta, EffectOptions } from "@defs/reactor";
 import { Autotracker } from "@adapters/autotracker";
 
 // ===========================================================================
@@ -24,7 +24,9 @@ export const RTR_BATCH = "undefined" !== typeof window ? ("undefined" !== typeof
 /** Default reactor logger prefix function. */
 export const RTR_LOG = console.log.bind(console, "[SIA Reactor]");
 /** Canonical option keys parsed for listener and mediator registrations. */
-export const EVT_OPTS = { LISTENER: ["capture", "depth", "once", "signal", "init"], MEDIATOR: ["lazy", "signal", "init"] } as const;
+export const EVT_OPTS = { LISTENER: ["capture", "depth", "once", "dedupe", "signal", "init"], MEDIATOR: ["lazy", "signal", "init"] } as const;
+/** Default options shared by reactive effects and hooks. */
+export const DEF_HOOK_OPTS: EffectOptions = { dedupe: true };
 /** Frozen empty object used as a zero-allocation default options value. */
 export const NIL = Object.freeze({}) as any; // empty obj to escape any optional chain overhead
 /** Shared no-operation function. */

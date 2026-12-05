@@ -1,5 +1,31 @@
 # sia-reactor
 
+## 1.0.6
+
+### Patch Changes
+
+- Fixed deduplicated listener edge cases: preserved exact event phase, prevented cancelled one-shot listeners from firing or delivering stale events, bypassed deduplication on capture-phase listeners, and ensured stalled post-flush tasks wait for deduplicated callbacks
+- Hardened one-shot and signal-bound subscriptions: prevented synchronous self-re-entry and stranded records on error, allowed one-shot callbacks to re-arm themselves, and skipped registration/init immediately for already-aborted `AbortSignal`s
+- Fixed target `currentTarget.key` reporting the full path instead of the property key, `lazy` registrations dropping sibling queued entries on the same path, reference tracking linking pre-mediation values, and missing `reactor` reference on initial `watch` payloads
+
+## 1.0.5
+
+### Patch Changes
+
+- Enabled per-tick update deduplication by default across async React hooks, and exported shared default hook options
+
+## 1.0.4
+
+### Patch Changes
+
+- Added `dedupe` listener option on `rtr.on()` to collapse repeated calls to the same callback within a single tick/flush, enabled by default on async `effect()`
+
+## 1.0.3
+
+### Patch Changes
+
+- Fixed `mergeObjs` coercing falsy primitives (`false`, `0`, `""`) into empty objects when both sides are falsy, preventing persisted falsy values from turning truthy on hydration
+
 ## 1.0.2
 
 ### Patch Changes

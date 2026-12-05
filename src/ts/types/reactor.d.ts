@@ -124,33 +124,33 @@ export type Listener<T extends object, P extends WildPaths<T> = WildPaths<T>, D 
 
 export type GetterRecord<T extends object, P extends WildPaths<T> = WildPaths<T>> = {
   cb: Getter<T, P>;
-} & RecordCleanup &
+} & CleanupTuple &
   SyncOptionsTuple;
 
 export type SetterRecord<T extends object, P extends WildPaths<T> = WildPaths<T>> = {
   cb: Setter<T, P>;
-} & RecordCleanup &
+} & CleanupTuple &
   SyncOptionsTuple;
 
 export type DeleterRecord<T extends object, P extends WildPaths<T> = WildPaths<T>> = {
   cb: Deleter<T, P>;
-} & RecordCleanup &
+} & CleanupTuple &
   SyncOptionsTuple;
 
 export type WatcherRecord<T extends object, P extends WildPaths<T> = WildPaths<T>> = {
   cb: Watcher<T, P>;
-} & RecordCleanup &
+} & CleanupTuple &
   SyncOptionsTuple;
 
 export type ListenerRecord<T extends object, P extends WildPaths<T> = WildPaths<T>, D extends number = MaxDepth> = {
   cb: Listener<T, P, D>;
   lDepth?: number; // Listener Depth
-} & RecordCleanup &
+} & CleanupTuple &
   ListenerOptionsTuple<D>;
 
-interface RecordCleanup {
+interface CleanupTuple {
   clup: () => boolean | undefined; // Registration Cleanup
-  sclup?: () => void; // AbortSignal Cleanup
+  sclup: () => void; // AbortSignal Cleanup
 }
 
 // ===========================================================================
@@ -177,6 +177,8 @@ export interface ListenerOptionsTuple<D extends number = MaxDepth> extends Omit<
   capture?: boolean;
   /** Maximum path nested depth for event propagation, try `1` if listening to an array with nested objects. */
   depth?: D;
+  /** Whether to deduplicate repeated target/bubble calls to the same callback within a single flush/tick (ignored when `capture: true`). @default `false` */
+  dedupe?: boolean;
 }
 /** Tuple-form and shorthand boolean for listener registrations. */
 export type ListenerOptions<D extends number = MaxDepth> = boolean | ListenerOptionsTuple<D>;

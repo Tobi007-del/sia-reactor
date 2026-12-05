@@ -166,7 +166,7 @@ All methods are available on `Reactor` instances or objects wrapped in `reactive
 - **`watch(path, callback, options)` <-> `nowatch(path, callback)`**: Fires instantly after a mutation. Use strictly for critical internal engine syncing on leaf paths preferably, sees only direct operations.
 
 #### **Listeners (Asynchronous/Batched UI Observers)**
-- **`on(path, callback, options)` <-> `off(path, callback, options)`**: Attach DOM-style event listeners that respect `depth`. Supports `{ capture: true, depth: 1, once: true, init: true }`.
+- **`on(path, callback, options)` <-> `off(path, callback, options)`**: Attach DOM-style event listeners that respect `depth`. Supports `{ capture: true, depth: 1, once: true, dedupe: true, init: true }`. Use `dedupe: true` on target/bubble multi-path or parent-path UI observers so repeated triggers to the same callback collapse into one run per tick with the latest event (ignored on `capture: true` gatekeepers).
 - **`once(path, callback, options)`**: Fires once and self-destructs, watch has too: `wonce(...)`.
 
 #### **Lifecycle & Utilities**
@@ -231,7 +231,7 @@ function AgeObserver() {
 const stopTracking = effect(() => console.log("User name changed to:", store.user.name), { sync: false }); 
 
 ```
-*NOTE: They support all listener and watcher options with an additional `sync: boolean` to switch between `on` and `watch` behavior.*
+*NOTE: They support all listener and watcher options with an additional `sync: boolean` to switch between `on` and `watch` behavior. Async hooks and `effect()` default to `dedupe: true` (`DEF_HOOK_OPTS`) so multi-dependency updates run once per tick (pass `dedupe: false` to opt out).*
 
 ### Modules: The Extension Port
 
@@ -460,7 +460,7 @@ rtr.on("user.profile", (e) => {
   console.log(e.captures);    // true/false (configure via eventCapturing option)
   console.log(e.rejectable);   // true/false (Is this from an intent() path that can be rejected?)
   // 3. Misc
-  console.log(e.timestamp);   // 1697059200000 (`DOMHighResTimeStamp`, configurable via `eventTimestamp` option)
+  console.log(e.timestamp);   // 1697059200000 (`DOMHighResTimeStamp`, configurable via `eventTimeStamps` option)
   console.log(e.composedPath()); // ["Kosi", { name: "Kosi", age: 26 }, { profile: { name: "Kosi", age: 26 } }, { user: { profile: { name: "Kosi", age: 26 } } }] (refs, target -> root)
 }); // you could use external callbacks but typed with `REvent<T, "user.age">`
 ```

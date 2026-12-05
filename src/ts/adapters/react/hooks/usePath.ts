@@ -1,5 +1,5 @@
 import { useRef, useSyncExternalStore, useCallback } from "react";
-import { NIL } from "@core/consts";
+import { toHookOpts } from "../../vanilla/effect";
 import { Reactor } from "@core/reactor";
 import { type Reactive, getReactor } from "@core/mixins";
 import type { EffectOptions, ReactorBuild } from "@defs/reactor";
@@ -27,7 +27,7 @@ import { getPath } from "@utils/obj";
  * @example
  * const wholeState = usePath(state, "*");
  */
-export function usePath<T extends object, P extends WildPaths<T>>(target: T | Reactor<T> | Reactive<T>, path: P, options: EffectOptions = NIL, build?: ReactorBuild<T>): PathValue<T, P> {
+export function usePath<T extends object, P extends WildPaths<T>>(target: T | Reactor<T> | Reactive<T>, path: P, options?: EffectOptions, build?: ReactorBuild<T>): PathValue<T, P> {
   const versionRef = useRef(0),
     tgtRef = useRef<T | Reactor<T> | Reactive<T>>(), // HMR Survival
     rtrRef = useRef<Reactor<T>>(),
@@ -35,7 +35,10 @@ export function usePath<T extends object, P extends WildPaths<T>>(target: T | Re
     optsRef = useRef(options);
   optsRef.current = options; // preventing staleness
   const getSnapshot = useCallback(() => versionRef.current, []),
-    subscribe = useCallback((notify: () => void) => rtr[(optsRef.current.sync ? "watch" : "on") as "on"](path, () => (versionRef.current++, notify()), optsRef.current), [rtr, path]);
+    subscribe = useCallback((notify: () => void) => {
+      const opts = toHookOpts(optsRef.current);
+      return rtr[(opts.sync ? "watch" : "on") as "on"](path, () => (versionRef.current++, notify()), opts);
+    }, [rtr, path]);
   useSyncExternalStore(subscribe, getSnapshot, getSnapshot); // Feed React a primitive number to track tearing, zero cloning.
   return getPath(rtr.core, path);
 }

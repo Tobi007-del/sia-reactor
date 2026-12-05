@@ -158,13 +158,113 @@ describe("S.I.A. Engine: 10,000 RPM Stress Test", () => {
       // If S.I.A.'s O(1) path isolation is perfect, runCount stays 2!
       expect(runCount).toBe(2);
 
-      // 4. Teardown Test
+      // 4. Default Effect Dedupe: mutating multiple tracked paths in one tick runs once
+      state.player.hp -= 10;
+      state.player.stamina -= 5;
+      state.tick();
+      expect(runCount).toBe(3);
+
+      // 5. Teardown Test
       cleanup(); // Stop tracking
       state.player.stamina -= 10;
       state.tick();
 
       // The effect should no longer fire after cleanup
-      expect(runCount).toBe(2);
+      expect(runCount).toBe(3);
+    });
+
+    it("must deduplicate target/bubble listeners safely across edge cases", () => {
+      const state = reactive({ player: { hp: 100, stamina: 50 }, environment: { time: "day" } });
+
+      // 1. Multi-path collapse, AT_TARGET/BUBBLING_PHASE restoration, once, mid-tick off, and initType: "set"
+      let onRuns = 0,
+        lastPath = "",
+        lastPhase = 0,
+        parentRuns = 0,
+        parentTarget = "",
+        parentType = "",
+        parentPhase = 0,
+        onceRuns = 0,
+        offRuns = 0,
+        initOnceRuns = 0;
+      const sync = (e: any) => (onRuns++, (lastPath = e.currentTarget.path), (lastPhase = e.eventPhase));
+      state.on("player.hp", sync, { dedupe: true });
+      state.on("player.stamina", sync, { dedupe: true });
+      state.once("player", (e) => (parentRuns++, (parentTarget = e.target.path), (parentType = e.type), (parentPhase = e.eventPhase)), { dedupe: true });
+      const onceCb = () => onceRuns++;
+      state.on("player.hp", onceCb, { once: true, dedupe: true });
+      state.on("player.stamina", onceCb, { once: true, dedupe: true });
+      const offCb = () => offRuns++;
+      const unsubOff = state.on("player.hp", offCb, { once: true, dedupe: true });
+      state.on("player.stamina", () => unsubOff());
+      state.once("environment.time", () => initOnceRuns++, { dedupe: true, init: true, initType: "set", signal: new AbortController().signal });
+      expect(initOnceRuns).toBe(1);
+
+      state.player.hp -= 10;
+      state.player.stamina -= 5;
+      state.tick();
+      expect(onRuns).toBe(1);
+      expect(lastPath).toBe("player.stamina");
+      expect(lastPhase).toBe(2);
+      expect(parentRuns).toBe(1);
+      expect(parentTarget).toBe("player.stamina");
+      expect(parentType).toBe("update");
+      expect(parentPhase).toBe(3);
+      expect(onceRuns).toBe(1);
+      expect(offRuns).toBe(0);
+
+      state.player.hp -= 5;
+      state.player.stamina -= 5;
+      state.tick();
+      expect(onRuns).toBe(2);
+      expect(parentRuns).toBe(1);
+      expect(onceRuns).toBe(1);
+
+      // 2. Capture bypass + mid-tick off & re-on safety
+      const d = reactive({ p: { a: 0 }, b: 0, x: 0 }, { eventCapturing: true });
+      let blockedRuns = 0;
+      d.on("p", (e) => e.stopPropagation(), { capture: true, dedupe: true });
+      d.on("p.a", () => blockedRuns++, { dedupe: true });
+      d.p.a = 1;
+      d.tick();
+      expect(blockedRuns).toBe(0);
+
+      let resubRuns = 0;
+      const resubCb = () => resubRuns++;
+      const unsubA = d.on("x", resubCb, { once: true, dedupe: true });
+      d.once("x", () => (unsubA(), d.on("x", resubCb)));
+      d.on("b", resubCb, { dedupe: true });
+      d.x = 1;
+      d.b = 1;
+      d.tick();
+      expect(resubRuns).toBe(1);
+      d.x = 2;
+      d.tick();
+      expect(resubRuns).toBe(2);
+
+      // 3. Nested tick(["a", "*"]) ordering with stall() and throw recovery
+      const seq: string[] = [];
+      let shouldThrow = false;
+      const q = reactive({ a: 0, b: 0, x: 0 });
+      q.on("a", () => {
+        if (shouldThrow) throw new Error("boom");
+        seq.push("dedupe");
+      }, { dedupe: true });
+      q.stall(() => seq.push("stall"));
+      q.a = 1;
+      q.b = 1;
+      q.tick(["a", "*"]);
+      expect(seq).toEqual(["dedupe", "stall"]);
+
+      shouldThrow = true;
+      q.stall(() => seq.push("leaked"));
+      q.a = 2;
+      q.b = 2;
+      expect(() => q.tick(["a", "*"])).toThrow("boom");
+      q.x = 1;
+      q.tick("x");
+      expect(seq).toEqual(["dedupe", "stall"]);
+      q.reset();
     });
 
     it("must preserve latest payload, causal order, and single-wave integrity during synchronous watcher reactions", async () => {

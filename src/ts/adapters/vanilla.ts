@@ -1,4 +1,4 @@
-export { effect } from "./vanilla/effect";
+export { effect, toHookOpts } from "./vanilla/effect";
 
 export { Autotracker, withTracker } from "./autotracker";
 
